@@ -105,7 +105,7 @@ export default function MobilidadeApp() {
     linhaSemPonto.current = false;
     setLinha((l) => { const fica = manter ? l : null; gravar(K_LINHA, fica); return fica; });
     if (!manter) setVeiculos(null);
-    gravar(K_PONTO, p); lembrar(K_RECENTES, p); setBuscando(false); setNivel(1);
+    gravar(K_PONTO, p); if (!p.id.startsWith("gps:")) lembrar(K_RECENTES, p); setBuscando(false); setNivel(1);
   }, []);
   const acompanhar = (l: string | null, destino?: string | null, modo?: "BRT" | "BUS" | null) => { setModoLinha(l && ponto ? modo ?? (ponto.fonte === "brt" ? "BRT" : "BUS") : null); setSentidoS(destino ?? null); gravar(K_SENTIDO, destino ?? null); setLinha(l); gravar(K_LINHA, l); setChegada(null); setVeiculos(null); setVeiculoSel(null); setNivel(l ? 0 : 1); };
   const escolherLinha = (l: string, modo?: "BRT" | "BUS") => {
@@ -176,6 +176,7 @@ export default function MobilidadeApp() {
     if (!ponto) return;
     let vivo = true;
     const carregar = async () => {
+      if (ponto.id.startsWith("gps:")) { if (vivo) setInfo({ em: Date.now(), observado: [], programado: { linhas: [] } }); return; }
       const r = ponto.fonte === "brt" ? await get(`/estacoes/${encodeURIComponent(ponto.id)}`) : await get(`/paradas/${encodeURIComponent(ponto.id)}/linhas`);
       if (vivo) setInfo({ ...r, em: Date.now() });
     };
@@ -231,6 +232,12 @@ export default function MobilidadeApp() {
     const p = await minhaPosicao();
     if ("erro" in p) { setPerto({ erro: `${p.erro} Pesquise uma estação para continuar.` }); return; }
     setEu(p);
+    // Linha escolhida sem ponto: embarca no trecho do trajeto oficial mais perto de você (não manda para estação ou ponto final)
+    if (linha && !ponto) {
+      const perto = pontoNoTrajeto(p, trajetoVisivel ?? trajeto, modoLinha);
+      if (perto && !("longeM" in perto)) { setPerto(null); linhaSemPonto.current = true; escolherPonto(perto); return; }
+      if (perto) { setPerto({ longe: perto.longeM }); return; }
+    }
     const [e, pa] = await Promise.all([get(`/estacoes?lat=${p.lat}&lng=${p.lng}&raio=3000&limite=5`), get(`/paradas?lat=${p.lat}&lng=${p.lng}&raio=500&limite=5`)]);
     setPerto({ estacoes: e.estacoes ?? [], paradas: pa.paradas ?? [] });
   };
@@ -444,7 +451,11 @@ export default function MobilidadeApp() {
             {sentidos.length > 1 && <SeletorSentido sentidos={sentidos} valor={sentidoValido} onChange={setSentido} />}
             <span className="t-label">Onde você vai embarcar?</span>
             <p className="t-cap" style={{ margin: "6px 0 12px" }}>Escolha a estação ou parada para ver a chegada estimada desta linha.</p>
-            <button className="btn btn-primary" style={{ width: "100%" }} onClick={() => setBuscando(true)}><Search aria-hidden /> Escolher estação ou parada</button>
+            <button className="btn btn-primary" style={{ width: "100%" }} onClick={pertoDeMim} disabled={!trajeto || !!perto?.carregando}><LocateFixed aria-hidden /> {perto?.carregando ? "Procurando o trajeto…" : "Embarcar perto de mim"}</button>
+            {!trajeto && <p className="t-meta" style={{ marginTop: 6 }}>Carregando o trajeto oficial da linha…</p>}
+            {perto?.erro && <p className="t-cap" role="alert">{perto.erro}</p>}
+            {perto?.longe && <p className="t-cap" role="alert">O trajeto desta linha passa a mais de {fmtDist(perto.longe / 1000)} de você. Escolha uma estação ou parada.</p>}
+            <button className="btn btn-ghost" style={{ width: "100%", marginTop: 10 }} onClick={() => setBuscando(true)}><Search aria-hidden /> Escolher estação ou parada</button>
             {veiculos?.erro && <ErrorState texto="Não foi possível obter dados atualizados desta linha." />}
             {veiculos && !veiculos.erro && !lista.length && <EmptyState icone={BusFront} titulo="Nenhum veículo desta linha com GPS agora." texto="A localização pode voltar em instantes." />}
             {veiculos?.operacao && <div style={{ marginTop: 18 }}><Operacao op={veiculos.operacao} sentido={sentidoValido} /></div>}
@@ -1062,4 +1073,16 @@ function Novidade() {
       <button className="btn btn-icon novidade-x" onClick={fechar} aria-label="Dispensar aviso"><X /></button>
     </div>
   );
+}
+
+/** Ponto virtual de embarque: o trecho do trajeto oficial (no sentido escolhido, se houver) mais perto da pessoa, até 5 km. */
+function pontoNoTrajeto(eu: { lat: number; lng: number }, trajetos: Trajeto[] | null | undefined, modo: "BRT" | "BUS" | null): Ponto | { longeM: number } | null {
+  let melhor: { lat: number; lng: number; distM: number } | null = null;
+  for (const t of trajetos ?? []) { const e = projetar(eu.lat, eu.lng, t.coords); if (e && (!melhor || e.distM < melhor.distM)) melhor = e; }
+  if (!melhor) return null;
+  if (melhor.distM > 5000) return { longeM: melhor.distM };
+  return {
+    id: `gps:${melhor.lat.toFixed(5)},${melhor.lng.toFixed(5)}`, nome: "Trecho mais perto de você", tipo: "parada", fonte: modo === "BRT" ? "brt" : "sppo",
+    lat: melhor.lat, lng: melhor.lng, rua: melhor.distM < 30 ? "Você está no trajeto" : `a ${fmtDist(melhor.distM / 1000)} de você, em linha reta`,
+  };
 }
