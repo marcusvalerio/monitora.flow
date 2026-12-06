@@ -157,7 +157,7 @@ function CartaoTransporte({ ponto, linha, sentido, modo }: { ponto: J; linha: st
   return (
     <Link href="/mobilidade" className="cartao cartao-mob"
       aria-label={`Linha ${linha}${sentido ? `, sentido ${sentido}` : ""}, em ${ponto.nome}: ${min != null ? `chegada estimada em ${min} minutos` : "sem estimativa agora"}. Abrir Trajeto.`}>
-      <div className="cm-topo"><span className="line-badge">{linha}</span><span className="cm-rot">{sentido ? `→ ${sentido}` : ponto.nome}</span></div>
+      <div className="cm-topo"><span className={`line-badge${modo === "BRT" ? " brt" : ""}`}>{linha}</span><span className="cm-rot">{sentido ? `→ ${sentido}` : ponto.nome}</span></div>
       <div className="cm-linha">
         {min != null ? <><span className="cm-num num"><NumeroRolante valor={min} /></span><span className="cm-min">min</span><span className="cm-sub">chegada estimada em {ponto.nome} · pode variar ±25%</span></>
           : <span className="cm-sem">Nenhum veículo se aproximando de {ponto.nome} agora</span>}
