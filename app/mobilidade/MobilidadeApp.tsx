@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { OlhoCarregando } from "../ui/Geometria";
-import { Star, TriangleAlert, Search, LocateFixed, TrainFront, Warehouse, BusFront, MapPin, X, Clock, CloudRain, Gauge, ChevronRight, Info, Navigation } from "lucide-react";
+import { Pin, Star, TriangleAlert, Search, LocateFixed, TrainFront, Warehouse, BusFront, MapPin, X, Clock, CloudRain, Gauge, ChevronRight, Info, Navigation } from "lucide-react";
 import BottomSheet from "./BottomSheet";
 import { PAINEL_LATERAL, PAISAGEM } from "../ui/telas";
 import SearchSheet from "../ui/SearchSheet";
@@ -23,13 +23,25 @@ const K_PONTO = "monitora:mob:ponto", K_LINHA = "monitora:mob:linha", K_RECENTES
 const rotuloTipo = (p: Ponto & { status?: string }) => p.status === "planejada" ? "Planejada · ainda não opera" : (p.tipo === "terminal" ? `Terminal BRT${p.corredor ? ` · ${p.corredor}` : ""}` : p.tipo === "estacao" ? `BRT ${p.corredor ?? ""}`.trim() : [p.rua, p.bairro].filter(Boolean).join(" · ") || "Parada de ônibus");
 const IconePonto = ({ p }: { p: Pick<Ponto, "tipo"> }) => (p.tipo === "terminal" ? <Warehouse aria-hidden /> : p.tipo === "estacao" ? <TrainFront aria-hidden /> : <BusFront aria-hidden />);
 const eta = (min: number) => Math.max(1, Math.round(min));
+/** Nome do GTFS ("Terminal Mato Alto: Norte :: Linhas 853 e SV853") → nome curto + complemento (sentido, plataforma). */
+export function nomeParada(n: string | null | undefined): { nome: string; sub: string } {
+  const [base, ...det] = String(n ?? "").split("::").map((x) => x.trim());
+  const i = base.indexOf(":");
+  const nome = i > 0 ? base.slice(0, i).trim() : base;
+  const sub = [i > 0 ? base.slice(i + 1).trim() : "", ...det].filter(Boolean).join(" · ");
+  return { nome: nome || String(n ?? ""), sub };
+}
 
 /** Memória da tela enquanto o app está aberto (sobrevive à troca de aba; recarregar a página volta ao que foi gravado no aparelho). */
 const M: Partial<{ ponto: Ponto | null; linha: string | null; nivel: 0 | 1 | 2; info: J | null; chegada: J | null; veiculos: J | null; veiculoSel: string | null;
-  seguindo: boolean; trajeto: Trajeto[] | null; sentido: string | null; modoLinha: "BRT" | "BUS" | null; linhaSemPonto: boolean; salvo: boolean; trajetoDe: string; desce: string | null; paradasLinha: J | null }> = {};
+  seguindo: boolean; trajeto: Trajeto[] | null; sentido: string | null; modoLinha: "BRT" | "BUS" | null; linhaSemPonto: boolean; salvo: boolean; trajetoDe: string; desce: string | null; paradasLinha: J | null; dadosFixas: Record<string, { v?: J; c?: J; t?: Trajeto[] | null }> }> = {};
 const K_MODO = "monitora:mob:modo";
 const K_TIPO = "monitora:mob:tipo"; // escolha visível BRT × Ônibus (abre a busca já no tipo certo)
 const K_FAVORITOS = "monitora:mob:favoritos";
+/** Até 3 linhas fixadas por ponto (só no aparelho): a parada mostra a próxima de cada uma. */
+const K_FIXAS = "monitora:mob:fixas", MAX_FIXAS = 3;
+type Fixa = { linha: string; modo: "BRT" | "BUS" | null };
+const K_NOVIDADE = "monitora:novidade:sppo-2026";
 /** Trajeto do dia a dia salvo no aparelho: abre com um toque já com sentido e descida escolhidos. */
 type Favorito = { id: string; ponto: Ponto; linha: string; sentido: string | null; desce: string | null; modo: "BRT" | "BUS" | null };
 
@@ -95,7 +107,7 @@ export default function MobilidadeApp() {
     if (!manter) setVeiculos(null);
     gravar(K_PONTO, p); lembrar(K_RECENTES, p); setBuscando(false); setNivel(1);
   }, []);
-  const acompanhar = (l: string | null, destino?: string | null) => { setModoLinha(l && ponto ? (ponto.fonte === "brt" ? "BRT" : "BUS") : null); setSentidoS(destino ?? null); gravar(K_SENTIDO, destino ?? null); setLinha(l); gravar(K_LINHA, l); setChegada(null); setVeiculos(null); setVeiculoSel(null); setNivel(l ? 0 : 1); };
+  const acompanhar = (l: string | null, destino?: string | null, modo?: "BRT" | "BUS" | null) => { setModoLinha(l && ponto ? modo ?? (ponto.fonte === "brt" ? "BRT" : "BUS") : null); setSentidoS(destino ?? null); gravar(K_SENTIDO, destino ?? null); setLinha(l); gravar(K_LINHA, l); setChegada(null); setVeiculos(null); setVeiculoSel(null); setNivel(l ? 0 : 1); };
   const escolherLinha = (l: string, modo?: "BRT" | "BUS") => {
     setModoLinha(modo ?? null);
     setBuscando(false); setVeiculoSel(null); setChegada(null); setVeiculos(null);
@@ -106,6 +118,43 @@ export default function MobilidadeApp() {
   const desceFavorito = useRef<string | null>(null);
   const [favoritos, setFavoritos] = useState<Favorito[]>([]);
   useEffect(() => { setFavoritos(ler<Favorito[]>(K_FAVORITOS, [])); }, []);
+
+  // ---------- linhas fixadas no ponto (até 3) ----------
+  const [todasFixas, setTodasFixas] = useState<Record<string, Fixa[]>>({});
+  useEffect(() => { setTodasFixas(ler<Record<string, Fixa[]>>(K_FIXAS, {})); }, []);
+  const fixas: Fixa[] = ponto ? todasFixas[ponto.id] ?? [] : [];
+  const alternarFixa = (f: Fixa) => {
+    if (!ponto) return;
+    const atual = todasFixas[ponto.id] ?? [];
+    const tem = atual.some((x) => x.linha === f.linha && x.modo === f.modo);
+    if (!tem && atual.length >= MAX_FIXAS) return;
+    const nova = { ...todasFixas, [ponto.id]: tem ? atual.filter((x) => !(x.linha === f.linha && x.modo === f.modo)) : [...atual, f] };
+    if (!nova[ponto.id].length) delete nova[ponto.id];
+    setTodasFixas(nova); gravar(K_FIXAS, nova);
+  };
+  const [dadosFixas, setDadosFixas] = useState<Record<string, { v?: J; c?: J; t?: Trajeto[] | null }>>(() => M.dadosFixas ?? {});
+  useEffect(() => { M.dadosFixas = dadosFixas; }, [dadosFixas]);
+  const chaveFixas = ponto && !linha ? fixas.map((f) => `${f.modo}:${f.linha}`).join(",") : "";
+  useEffect(() => {
+    if (!ponto || linha || !fixas.length) return;
+    let vivo = true;
+    const k = (f: Fixa) => `${f.modo}:${f.linha}`;
+    const q = (f: Fixa) => (f.modo ? `?modo=${f.modo}` : "");
+    for (const f of fixas) {
+      if (dadosFixas[k(f)]?.t !== undefined) continue;
+      get(`/linhas/${encodeURIComponent(f.linha)}/trajeto${q(f)}`).then((r) => vivo && setDadosFixas((d) => ({ ...d, [k(f)]: { ...d[k(f)], t: r.trajetos ?? null } })));
+    }
+    const carregar = () => Promise.all(fixas.map(async (f) => {
+      const [v, c] = await Promise.all([
+        get(`/linhas/${encodeURIComponent(f.linha)}/veiculos${q(f)}`),
+        get(`/chegada?linha=${encodeURIComponent(f.linha)}&lat=${ponto.lat}&lng=${ponto.lng}`),
+      ]);
+      if (vivo) setDadosFixas((d) => ({ ...d, [k(f)]: { ...d[k(f)], v: { ...v, em: Date.now() }, c } }));
+    }));
+    carregar();
+    const t = setInterval(() => { if (!document.hidden) carregar(); }, 10_000);
+    return () => { vivo = false; clearInterval(t); };
+  }, [ponto?.id, linha, chaveFixas]); // eslint-disable-line react-hooks/exhaustive-deps
   const idFav = ponto && linha ? `${ponto.id}|${linha}|${sentido ?? ""}` : null;
   const ehFavorito = !!idFav && favoritos.some((f) => f.id === idFav);
   const alternarFavorito = () => {
@@ -205,6 +254,25 @@ export default function MobilidadeApp() {
   // usa a sequência de paradas. A estimativa em linha reta da /chegada fica só para quem não tem trajeto.
   const chegadas: J[] = useMemo(() => mesclarChegadas(ponto, lista, trajetoVisivel, chegadasLinhaReta), [ponto, lista, trajetoVisivel, chegada]); // eslint-disable-line react-hooks/exhaustive-deps
   const prox: J | null = chegadas[0] ?? null;
+  // linhas fixadas: próxima chegada de cada uma, só pelos trajetos que passam neste ponto
+  const resumoFixas = useMemo(() => {
+    if (!ponto || linha || !fixas.length) return null;
+    return fixas.map((f) => {
+      const d = dadosFixas[`${f.modo}:${f.linha}`];
+      const frota: J[] = d?.v?.observado ?? [];
+      const trajs = (d?.t ?? []).filter((t) => { const e = projetar(ponto.lat, ponto.lng, t.coords, acumulado(t.coords)); return !!e && e.distM < 300; });
+      const ch = d?.v ? mesclarChegadas(ponto, frota, trajs, d?.c?.calculado?.chegadas ?? []) : null;
+      const idsT = new Set(trajs.map((t) => t.shapeId));
+      return { ...f, carregando: !d?.v, erro: !!d?.v?.erro, prox: ch?.[0] ?? null, frota: trajs.length ? frota.filter((v) => idsT.has(v.shapeId)) : frota, trajs };
+    }).sort((a, b) => (a.prox?.etaMin ?? 1e9) - (b.prox?.etaMin ?? 1e9));
+  }, [ponto, linha, chaveFixas, dadosFixas]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mapaFixas = useMemo(() => resumoFixas ? {
+    veiculos: resumoFixas.flatMap((r) => r.frota.map((v): VeiculoMapa => ({
+      id: v.id, fonte: v.fonte, linha: v.linha, destino: v.destino, lat: v.lat, lng: v.lng, rumo: v.rumo, parado: v.parado, idadeS: v.idadeS, estado: v.routeState ?? null, shapeId: v.shapeId ?? null,
+      rotulo: `${v.fonte === "brt" ? "BRT" : "Ônibus"} da linha ${v.linha}${v.destino ? `, sentido ${v.destino}` : ""}, atualizado ${ha(v.em)}`,
+    }))),
+    trajetos: resumoFixas.flatMap((r) => r.trajs),
+  } : null, [resumoFixas]);
   // no mapa, só o veículo que vai te pegar (ou o selecionado) fica em destaque; os outros ficam apagados
   const destaqueId = veiculoSel ?? (prox ? `${prox.fonte}:${prox.veiculo}` : null);
   const veiculosMapaVis = useMemo(() => veiculosMapa.map((v) => ({ ...v, apagado: !!destaqueId && v.id !== destaqueId })), [veiculosMapa, destaqueId]);
@@ -285,8 +353,8 @@ export default function MobilidadeApp() {
     </div>
   ) : !ponto ? (
     <div style={{ padding: "0 20px 12px" }}>
-      <div className="t-title">Onde você vai embarcar?</div>
-      <div className="t-cap" style={{ marginTop: 2 }}>Escolha uma estação de BRT ou parada de ônibus.</div>
+      <div className="t-title">{tipo === "sppo" ? "Qual ônibus você pega?" : "Onde você vai embarcar?"}</div>
+      <div className="t-cap" style={{ marginTop: 2 }}>{tipo === "sppo" ? "Busque pelo número da linha ou pela parada." : "Escolha uma estação de BRT ou parada de ônibus."}</div>
     </div>
   ) : linha ? (
     <div style={{ padding: "0 20px 14px" }}>
@@ -318,8 +386,20 @@ export default function MobilidadeApp() {
     <div className="list-item" style={{ padding: "0 20px 12px", border: 0, minHeight: 0, gap: 12 }}>
       <span className={`ico ${ponto.tipo}`}><IconePonto p={ponto} /></span>
       <div className="main">
-        <div className="t-title" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ponto.nome}</div>
-        <div className="t-cap">{rotuloTipo(ponto)}</div>
+        <div className="t-title" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nomeParada(ponto.nome).nome}</div>
+        <div className="t-cap">{[nomeParada(ponto.nome).sub, rotuloTipo(ponto)].filter(Boolean).join(" · ")}</div>
+        {resumoFixas && (
+          <ul className="fixas" aria-live="polite" aria-label="Linhas fixadas">
+            {resumoFixas.map((r) => (
+              <li key={`${r.modo}:${r.linha}`}>
+                <button onPointerDown={(e) => e.stopPropagation()} onClick={() => acompanhar(r.linha, null, r.modo)} aria-label={`Acompanhar linha ${r.linha}`}>
+                  <span className={`line-badge${r.modo === "BRT" ? " brt" : ""}`}>{r.linha}</span>
+                  <span className="num">{r.carregando ? "…" : r.erro ? "sem dado" : r.prox ? `${eta(r.prox.etaMin)} min` : "nenhum vindo"}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       <button className="btn btn-icon" onClick={limpar} aria-label="Fechar estação"><X /></button>
     </div>
@@ -327,14 +407,14 @@ export default function MobilidadeApp() {
 
   return (
     <div className="mob">
-      <TransitMap ponto={ponto} veiculos={veiculosMapaVis} veiculoSel={veiculoSel} eu={eu}
+      <TransitMap ponto={ponto} veiculos={mapaFixas ? mapaFixas.veiculos : veiculosMapaVis} veiculoSel={veiculoSel} eu={eu}
         onVeiculo={(id) => { setVeiculoSel(id); if (id) setNivel((n) => (n === 0 ? 1 : n)); }}
         onEstacao={(id) => {
           const e = ESTACOES.find((x) => x.id === id);
           if (e) escolherPonto({ id: e.id, nome: e.nome, tipo: e.tipo as "estacao" | "terminal", fonte: "brt", lat: e.lat, lng: e.lng, corredor: e.corredor });
         }}
         pad={{ bottom: desktop.current ? 0 : padB, left: desktop.current ? ladoEsq.current : 0 }}
-        trajetos={trajetoVisivel}
+        trajetos={mapaFixas ? mapaFixas.trajetos : trajetoVisivel}
         debug={debug && sel ? { gps: [sel.lng, sel.lat], proj: sel.projecao ?? null, shapeId: sel.shapeId ?? null } : null}
         enquadrarChave={`${ponto?.id ?? ""}|${linha ?? ""}`}
         seguir={seguindo && !!sel} recentrar={recentrar} />
@@ -372,6 +452,7 @@ export default function MobilidadeApp() {
           </>
         )}
 
+        {!ponto && !linha && <Novidade />}
         {!ponto && !linha && favoritos.length > 0 && (
           <div className="favoritos">
             <span className="t-label">Seus trajetos</span>
@@ -411,7 +492,7 @@ export default function MobilidadeApp() {
           </>
         )}
 
-        {ponto && !linha && <Estacao ponto={ponto} info={info} onLinha={acompanhar} />}
+        {ponto && !linha && <Estacao ponto={ponto} info={info} onLinha={acompanhar} fixas={fixas} onFixar={alternarFixa} />}
 
         {ponto && linha && (
           <>
@@ -479,7 +560,7 @@ export default function MobilidadeApp() {
         )}
       </BottomSheet>
 
-      {buscando && <TransitSearch modoInicial={tipo} onModo={setTipo} onEscolher={escolherPonto} onLinha={escolherLinha} comLinhas={!(linha && !ponto)} onFechar={() => setBuscando(false)} />}
+      {buscando && <TransitSearch modoInicial={tipo} onModo={setTipo} onEscolher={escolherPonto} onLinha={escolherLinha} comLinhas onFechar={() => setBuscando(false)} />}
     </div>
   );
 }
@@ -498,9 +579,34 @@ function SeletorSentido({ sentidos, valor, onChange }: { sentidos: string[]; val
   );
 }
 
-function Estacao({ ponto, info, onLinha }: { ponto: Ponto; info: J | null; onLinha: (l: string, destino?: string | null) => void }) {
+function BotaoFixar({ f, fixas, onFixar }: { f: Fixa; fixas: Fixa[]; onFixar: (f: Fixa) => void }) {
+  const on = fixas.some((x) => x.linha === f.linha && x.modo === f.modo);
+  const cheio = !on && fixas.length >= MAX_FIXAS;
+  return (
+    <button className={`fixar${on ? " on" : ""}`} onClick={() => onFixar(f)} disabled={cheio} aria-pressed={on}
+      aria-label={on ? `Desafixar linha ${f.linha}` : cheio ? `Limite de ${MAX_FIXAS} linhas fixadas` : `Fixar linha ${f.linha} neste ponto`}
+      title={cheio ? `Até ${MAX_FIXAS} linhas por ponto` : undefined}><Pin aria-hidden /></button>
+  );
+}
+
+function Estacao({ ponto, info, onLinha, fixas, onFixar }: { ponto: Ponto; info: J | null; onLinha: (l: string, destino?: string | null, modo?: "BRT" | "BUS" | null) => void; fixas: Fixa[]; onFixar: (f: Fixa) => void }) {
   const brt = ponto.fonte === "brt";
-  const linhas: J[] = (brt ? info?.oficial?.linhas : info?.observado) ?? [];
+  // parada de ônibus: linhas vistas agora (GPS) + linhas cujo trajeto oficial passa aqui (programada)
+  const linhas: J[] = useMemo(() => {
+    if (brt) return info?.oficial?.linhas ?? [];
+    const m = new Map<string, J>();
+    for (const l of (info?.observado ?? []) as J[]) {
+      const modo = l.fonte === "brt" ? "BRT" : "BUS";
+      m.set(`${modo}:${l.linha}`, { linha: String(l.linha), modo, destinos: l.destinos ?? [], veiculos: l.veiculos, vista: true });
+    }
+    for (const l of (info?.programado?.linhas ?? []) as J[]) {
+      const k = `BUS:${l.linha}`, ja = m.get(k);
+      if (ja) ja.destinos = [...new Set([...(ja.destinos as string[]), ...l.destinos])];
+      else m.set(k, { linha: String(l.linha), modo: "BUS", destinos: l.destinos ?? [], vista: false });
+    }
+    const fx = (l: J) => fixas.some((f) => f.linha === l.linha && f.modo === l.modo) ? 0 : 1;
+    return [...m.values()].sort((a, b) => fx(a) - fx(b) || Number(b.vista) - Number(a.vista) || a.linha.localeCompare(b.linha, "pt-BR", { numeric: true }));
+  }, [brt, info, fixas]);
   const proximos: J[] = info?.calculado?.proximos ?? [];
   if (!info) return <div style={{ display: "grid", gap: 12 }} aria-busy="true"><Skel h={18} w={140} /><Skel h={60} /><Skel h={60} /></div>;
   if (info.erro) return <ErrorState texto={brt ? "Não foi possível carregar esta estação agora." : "Não foi possível carregar esta parada agora."} />;
@@ -514,7 +620,7 @@ function Estacao({ ponto, info, onLinha }: { ponto: Ponto; info: J | null; onLin
           ) : (
             <ul className="list">
               {proximos.slice(0, 6).map((p) => (
-                <li key={p.linha + p.veiculo}><button className="list-item" onClick={() => onLinha(p.linha, p.destino ?? null)} aria-label={`Acompanhar BRT da linha ${p.linha}${p.destino ? `, sentido ${p.destino}` : ""}, chega em cerca de ${eta(p.etaMin)} minutos`}>
+                <li key={p.linha + p.veiculo}><button className="list-item" onClick={() => onLinha(p.linha, p.destino ?? null, "BRT")} aria-label={`Acompanhar BRT da linha ${p.linha}${p.destino ? `, sentido ${p.destino}` : ""}, chega em cerca de ${eta(p.etaMin)} minutos`}>
                   <span className="line-badge brt">{p.linha}</span>
                   <span className="main"><div className="t-head">{p.destino ? `→ ${p.destino}` : `Linha ${p.linha}`}</div><div className="t-cap">a {fmtDist(p.distanciaM / 1000)} · GPS {ha(p.ultimaLeitura)}</div></span>
                   <span className="t-head num">{eta(p.etaMin)} min</span>
@@ -526,8 +632,9 @@ function Estacao({ ponto, info, onLinha }: { ponto: Ponto; info: J | null; onLin
         </>
       )}
       <div className="section">
-        <span className="t-label">{brt ? "Linhas que param aqui" : "Linhas vistas aqui na última hora"}</span>
-        {!linhas.length ? <p className="t-cap" style={{ margin: 0 }}>{brt ? "O GTFS oficial não lista linhas de BRT parando nesta estação." : "Nenhum veículo com GPS passou por aqui na última hora."}</p>
+        <span className="t-label">{brt ? "Linhas que param aqui" : "Linhas nesta parada"}</span>
+        <p className="t-cap" style={{ margin: "4px 0 8px" }}>Fixe até {MAX_FIXAS} linhas <Pin size={12} aria-hidden style={{ verticalAlign: "-1px" }} /> para ver a próxima de cada uma no topo.</p>
+        {!linhas.length ? <p className="t-cap" style={{ margin: 0 }}>{brt ? "O GTFS oficial não lista linhas de BRT parando nesta estação." : "Nenhuma linha com GPS passou por aqui na última hora, e nenhum trajeto oficial passa a até 35 m deste ponto."}</p>
         : brt ? (
           <ul className="list">
             {linhas.map((l) => (
@@ -536,26 +643,31 @@ function Estacao({ ponto, info, onLinha }: { ponto: Ponto; info: J | null; onLin
                   <span className="line-badge brt">{l.linha}</span>
                   <div style={{ minWidth: 0, flex: 1 }}><div className="t-head">{l.nome}</div>
                     <div className="t-cap">{l.servico ?? "BRT"}{l.veiculosUltimaHora ? ` · ${l.veiculosUltimaHora} com GPS aqui na última hora` : ""}</div></div>
+                  <BotaoFixar f={{ linha: String(l.linha), modo: "BRT" }} fixas={fixas} onFixar={onFixar} />
                 </div>
                 <div className="sentidos-mini">
                   {l.sentidos.map((d: string) => (
-                    <button key={d} className="sentido mini" onClick={() => onLinha(l.linha, d)} aria-label={`Acompanhar linha ${l.linha}, sentido ${d}`}><span aria-hidden>→</span> {d}</button>
+                    <button key={d} className="sentido mini" onClick={() => onLinha(l.linha, d, "BRT")} aria-label={`Acompanhar linha ${l.linha}, sentido ${d}`}><span aria-hidden>→</span> {d}</button>
                   ))}
                 </div>
               </li>
             ))}
           </ul>
         ) : (
-          <div className="chip-row">
+          <ul className="list">
             {linhas.map((l) => (
-              <button key={`${l.fonte}${l.linha}`} className="chip" onClick={() => onLinha(String(l.linha), l.destinos?.[0] ?? null)} aria-label={`Acompanhar linha ${l.linha}`}>
-                <span className="line-badge" style={{ height: 22, minWidth: 30, fontSize: 12 }}>{l.linha}</span>
-                {l.destinos?.[0] ? `→ ${l.destinos[0]}` : `${l.veiculos} veíc.`}
-              </button>
+              <li key={`${l.modo}:${l.linha}`} className="linha-parada">
+                <button className="list-item" onClick={() => onLinha(l.linha, l.destinos?.[0] ?? null, l.modo)} aria-label={`Acompanhar linha ${l.linha}${l.destinos?.[0] ? `, sentido ${l.destinos[0]}` : ""}`}>
+                  <span className={`line-badge${l.modo === "BRT" ? " brt" : ""}`}>{l.linha}</span>
+                  <span className="main"><div className="t-head">{l.destinos?.length ? l.destinos.slice(0, 2).map((d: string) => `→ ${d}`).join(" · ") : `Linha ${l.linha}`}</div>
+                    <div className="t-cap"><span className={`tag-${l.vista ? "vista" : "prog"}`}>{l.vista ? "vista agora" : "programada"}</span>{l.vista && l.veiculos ? ` · ${l.veiculos} veíc. na última hora` : ""}</div></span>
+                </button>
+                <BotaoFixar f={{ linha: l.linha, modo: l.modo }} fixas={fixas} onFixar={onFixar} />
+              </li>
             ))}
-          </div>
+          </ul>
         )}
-        <p className="t-meta" style={{ marginTop: 10 }}>{brt ? "Lista oficial do GTFS da SMTR (paradas programadas)." : "Linhas com GPS perto deste ponto. Não é a lista oficial da operação."}</p>
+        <p className="t-meta" style={{ marginTop: 10 }}>{brt ? "Lista oficial do GTFS da SMTR (paradas programadas)." : "Vista agora: GPS perto deste ponto na última hora. Programada (EXPERIMENTAL): trajeto oficial passa a até 35 m; passar perto não garante parar."}</p>
       </div>
       <div style={{ marginTop: 14 }}><LastUpdated em={info.em} fonte={brt ? "GTFS + GPS SMTR" : "GPS SMTR"} velhoS={60} /></div>
     </div>
@@ -677,52 +789,65 @@ function TransitSearch({ modoInicial = "brt", onModo, onEscolher, onLinha, comLi
     const t = setTimeout(async () => {
       ctrl.current?.abort(); ctrl.current = new AbortController();
       const sinal = ctrl.current.signal;
-      const [r, l] = await Promise.all([
-        modo === "brt" ? get(`/estacoes?q=${encodeURIComponent(termo)}&limite=30`, sinal) : get(`/paradas?q=${encodeURIComponent(termo)}&limite=20`, sinal),
-        comLinhas && termo.length <= 8 ? get(`/linhas?q=${encodeURIComponent(termo)}&modo=${modo === "brt" ? "BRT" : "BUS"}&limite=12`, sinal) : Promise.resolve(null),
+      // Busca única: linhas dos DOIS modos (BRT e ônibus), estações e paradas. A aba só decide a ordem dos grupos.
+      const [e, pa, l] = await Promise.all([
+        get(`/estacoes?q=${encodeURIComponent(termo)}&limite=30`, sinal),
+        get(`/paradas?q=${encodeURIComponent(termo)}&limite=20`, sinal),
+        comLinhas && termo.length <= 20 ? get(`/linhas?q=${encodeURIComponent(termo)}&limite=16`, sinal) : Promise.resolve(null),
       ]);
-      if (!r.cancelado) setRes({ ...r, linhas: l?.linhas ?? [] });
+      if (e.cancelado || pa.cancelado) return;
+      setRes({ erro: e.erro && pa.erro ? e.erro : undefined, estacoes: e.estacoes ?? [], paradas: pa.paradas ?? [], linhas: l?.linhas ?? [] });
     }, 160);
     return () => clearTimeout(t);
-  }, [q, modo]);
+  }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const estacoes: J[] = modo === "brt" ? (res?.estacoes ?? []).filter((e: J) => e.tipo === "estacao") : [];
-  const terminais: J[] = modo === "brt" ? (res?.estacoes ?? []).filter((e: J) => e.tipo === "terminal") : [];
-  const paradas: J[] = modo === "sppo" ? res?.paradas ?? [] : [];
-  // só linhas do modo da aba (classificação oficial feita no servidor)
-  const linhas: J[] = (res?.linhas ?? []).filter((l: J) => l.modo === (modo === "brt" ? "BRT" : "BUS"));
+  const estacoes: J[] = (res?.estacoes ?? []).filter((e: J) => e.tipo === "estacao");
+  const terminais: J[] = (res?.estacoes ?? []).filter((e: J) => e.tipo === "terminal");
+  const paradas: J[] = res?.paradas ?? [];
+  // linhas dos dois modos; número igual ao digitado primeiro, e a aba escolhida desempata (mesmo número em BRT e ônibus fica lado a lado)
+  const linhas: J[] = [...(res?.linhas ?? [])].sort((a: J, b: J) => {
+    const t = q.trim().toUpperCase(), ra = a.linha === t ? 0 : 1, rb = b.linha === t ? 0 : 1;
+    const ma = a.modo === (modo === "brt" ? "BRT" : "BUS") ? 0 : 1, mb = b.modo === (modo === "brt" ? "BRT" : "BUS") ? 0 : 1;
+    return ra - rb || ma - mb;
+  });
   const vazio = res && !res.erro && !linhas.length && !estacoes.length && !terminais.length && !paradas.length;
 
   const Item = ({ p, ponto }: { p: J; ponto: Ponto }) => (
     <li><button className="list-item" onClick={() => onEscolher(ponto)}>
       <span className={`ico ${ponto.tipo}`}><IconePonto p={ponto} /></span>
-      <span className="main"><div className="t-head">{p.nome}</div><div className="t-cap">{rotuloTipo(ponto)}</div></span>
+      <span className="main"><div className="t-head">{nomeParada(p.nome).nome}</div><div className="t-cap">{[nomeParada(p.nome).sub, rotuloTipo(ponto)].filter(Boolean).join(" · ")}</div></span>
     </button></li>
   );
 
   return (
-    <SearchSheet titulo={modo === "brt" ? "Pesquisar estação ou terminal" : "Pesquisar parada de ônibus"} placeholder={modo === "brt" ? "Estação, terminal ou linha (ex.: 22)" : "Parada ou linha (ex.: 474)"} q={q} setQ={setQ} onClose={onFechar}>
+    <SearchSheet titulo="Pesquisar linha, estação ou parada" placeholder={modo === "brt" ? "Linha, estação ou terminal (ex.: 22)" : "Linha ou parada (ex.: 474)"} q={q} setQ={setQ} onClose={onFechar}>
       <div className="chip-row" role="tablist" aria-label="Tipo de transporte" style={{ marginTop: 6 }}>
         <button role="tab" aria-selected={modo === "brt"} className={`chip${modo === "brt" ? " on" : ""}`} onClick={() => setModo("brt")}><TrainFront size={16} aria-hidden /> BRT</button>
         <button role="tab" aria-selected={modo === "sppo"} className={`chip${modo === "sppo" ? " on" : ""}`} onClick={() => setModo("sppo")}><BusFront size={16} aria-hidden /> Ônibus</button>
       </div>
       {!q.trim() ? (
-        <EmptyState icone={MapPin} titulo={modo === "brt" ? "Digite o nome da estação ou terminal" : "Digite o nome da parada"} texto={modo === "brt" ? "156 estações e terminais dos corredores Transoeste, Transcarioca, Transolímpica e Transbrasil." : "Paradas de ônibus municipais da Prefeitura."} />
+        <EmptyState icone={MapPin} titulo={modo === "brt" ? "Digite a linha, a estação ou o terminal" : "Digite o número da linha ou o nome da parada"} texto={modo === "brt" ? "156 estações e terminais dos corredores Transoeste, Transcarioca, Transolímpica e Transbrasil." : "Paradas de ônibus municipais da Prefeitura."} />
       ) : !res ? (
         <div style={{ display: "grid", gap: 14, marginTop: 16 }}>{[0, 1, 2].map((i) => <Skel key={i} h={44} />)}</div>
       ) : res.erro ? <ErrorState texto="Não foi possível pesquisar agora." />
-      : vazio ? <EmptyState titulo={modo === "brt" ? "Nenhuma estação ou terminal encontrado." : "Nenhuma parada encontrada."} texto={modo === "brt" ? "Tente pesquisar pelo nome da estação ou terminal." : "Tente o nome da parada ou do bairro."} />
+      : vazio ? <EmptyState titulo="Nada encontrado." texto="Tente o número da linha (só aparece com veículo transmitindo GPS agora), o nome da estação ou o da parada." />
       : (
         <>
-          {linhas.length > 0 && <><div className="t-label group-label">{modo === "brt" ? "Linhas de BRT" : "Linhas de ônibus"}</div><ul className="list">{linhas.map((l) => (
+          {linhas.length > 0 && <><div className="t-label group-label">Linhas</div><ul className="list">{linhas.map((l) => (
             <li key={l.modo + l.linha}><button className="list-item" onClick={() => onLinha(l.linha, l.modo)} aria-label={`Linha ${l.linha}${l.nome ? `, ${l.nome}` : ""}, ${l.veiculosAgora} veículos agora`}>
               <span className={`line-badge${l.modo === "BRT" ? " brt" : ""}`}>{l.linha}</span>
               <span className="main"><div className="t-head">{l.nome ?? (l.destinos.length ? l.destinos.join(" ↔ ") : `Linha ${l.linha}`)}</div><div className="t-cap">{l.modo === "BRT" ? (l.servico ? `BRT ${l.servico}` : "BRT") : "Ônibus"} · {l.veiculosAgora} {l.veiculosAgora === 1 ? "veículo" : "veículos"} com GPS agora</div></span>
               <ChevronRight size={18} aria-hidden style={{ color: "var(--text-3)" }} />
             </button></li>))}</ul></>}
-          {estacoes.length > 0 && <><div className="t-label group-label">Estações</div><ul className="list">{estacoes.map((e) => <Item key={e.id} p={e} ponto={{ id: e.id, nome: e.nome, tipo: "estacao", fonte: "brt", lat: e.lat, lng: e.lng, corredor: e.corredor, status: e.status } as Ponto} />)}</ul></>}
+          {modo === "brt" ? <>
+          {estacoes.length > 0 && <><div className="t-label group-label">Estações de BRT</div><ul className="list">{estacoes.map((e) => <Item key={e.id} p={e} ponto={{ id: e.id, nome: e.nome, tipo: "estacao", fonte: "brt", lat: e.lat, lng: e.lng, corredor: e.corredor, status: e.status } as Ponto} />)}</ul></>}
           {terminais.length > 0 && <><div className="t-label group-label">Terminais</div><ul className="list">{terminais.map((e) => <Item key={e.id} p={e} ponto={{ id: e.id, nome: e.nome, tipo: "terminal", fonte: "brt", lat: e.lat, lng: e.lng, corredor: e.corredor, status: e.status } as Ponto} />)}</ul></>}
-          {paradas.length > 0 && <><div className="t-label group-label">Paradas</div><ul className="list">{paradas.map((p) => <Item key={p.id} p={p} ponto={{ id: p.id, nome: p.nome, tipo: "parada", fonte: "sppo", lat: p.lat, lng: p.lng, bairro: p.bairro, rua: p.rua }} />)}</ul></>}
+          {paradas.length > 0 && <><div className="t-label group-label">Paradas de ônibus</div><ul className="list">{paradas.map((p) => <Item key={p.id} p={p} ponto={{ id: p.id, nome: p.nome, tipo: "parada", fonte: "sppo", lat: p.lat, lng: p.lng, bairro: p.bairro, rua: p.rua }} />)}</ul></>}
+          </> : <>
+          {paradas.length > 0 && <><div className="t-label group-label">Paradas de ônibus</div><ul className="list">{paradas.map((p) => <Item key={p.id} p={p} ponto={{ id: p.id, nome: p.nome, tipo: "parada", fonte: "sppo", lat: p.lat, lng: p.lng, bairro: p.bairro, rua: p.rua }} />)}</ul></>}
+          {estacoes.length > 0 && <><div className="t-label group-label">Estações de BRT</div><ul className="list">{estacoes.map((e) => <Item key={e.id} p={e} ponto={{ id: e.id, nome: e.nome, tipo: "estacao", fonte: "brt", lat: e.lat, lng: e.lng, corredor: e.corredor, status: e.status } as Ponto} />)}</ul></>}
+          {terminais.length > 0 && <><div className="t-label group-label">Terminais</div><ul className="list">{terminais.map((e) => <Item key={e.id} p={e} ponto={{ id: e.id, nome: e.nome, tipo: "terminal", fonte: "brt", lat: e.lat, lng: e.lng, corredor: e.corredor, status: e.status } as Ponto} />)}</ul></>}
+          </>}
         </>
       )}
     </SearchSheet>
@@ -913,4 +1038,28 @@ function mesclarChegadas(ponto: Ponto | null, frota: J[], trajetos: Trajeto[] | 
   }
   for (const c of linhaReta) { const id = `${c.fonte}:${c.veiculo}`; if (!porId.has(id) && !avaliados.has(id)) porId.set(id, { ...c, metodo: "linha-reta" }); }
   return [...porId.values()].map((c) => corrigirIdade(c, c.metodo === "linha-reta")).filter((c): c is J => c != null).sort((a, b) => a.etaMin - b.etaMin);
+}
+
+/** Aviso de novidade (ônibus municipais): no máximo 3 aparições, some com "Entendi" ou ×. Só no aparelho; nunca push. */
+function Novidade() {
+  const [ver, setVer] = useState(false);
+  useEffect(() => {
+    const n = ler<{ id: string; vistos: number; dispensado: boolean }>(K_NOVIDADE, { id: "sppo-2026", vistos: 0, dispensado: false });
+    if (n.dispensado || n.vistos >= 3) return;
+    gravar(K_NOVIDADE, { ...n, vistos: n.vistos + 1 });
+    setVer(true);
+  }, []);
+  if (!ver) return null;
+  const fechar = () => { gravar(K_NOVIDADE, { id: "sppo-2026", vistos: 3, dispensado: true }); setVer(false); };
+  return (
+    <div className="novidade sobe-leve" role="status">
+      <BusFront aria-hidden />
+      <div className="main">
+        <div className="t-head">Novo: ônibus municipais</div>
+        <div className="t-cap">Busque pelo número da linha e fixe até {MAX_FIXAS} linhas na sua parada.</div>
+        <button className="btn btn-ghost novidade-ok" onClick={fechar}>Entendi</button>
+      </div>
+      <button className="btn btn-icon novidade-x" onClick={fechar} aria-label="Dispensar aviso"><X /></button>
+    </div>
+  );
 }

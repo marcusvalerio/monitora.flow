@@ -68,6 +68,9 @@ export default function TransitMap({ ponto, veiculos, veiculoSel, onVeiculo, onE
       ml.current = m;
       map.addControl(new m.NavigationControl({ showCompass: false }), "bottom-right");
       mapa.current = map;
+      // zoom afastado (cidade inteira): veículos viram pontos sem rótulo, para o mapa não virar ruído
+      const zoomClasse = () => map.getContainer().classList.toggle("longe", map.getZoom() < 13);
+      map.on("zoomend", zoomClasse); zoomClasse();
       map.on("load", () => {
         pararFluxo = camadasRota(map);
         camadasDiagnostico(map);
@@ -226,7 +229,12 @@ export default function TransitMap({ ponto, veiculos, veiculoSel, onVeiculo, onE
     const ds = tr ? enc!.s - antesS! : 0;
     const pelaVia = !!tr && ds > 0 && ds < 5000;
     const dist = Math.hypot((lng - de.lng) * 111320 * Math.cos((lat * Math.PI) / 180), (lat - de.lat) * 110540);
-    const D = duracaoVeiculo(intervalo, pelaVia ? ds : dist, stale);
+    // ônibus municipal manda posição a cada ~30 s (BRT ~20 s): o limite acompanha o ritmo do modo para não "andar e parar".
+    // Aba escondida ou veículo fora da área visível: posiciona direto (não gasta quadro com o que ninguém vê).
+    const map = mapa.current, b = map?.getBounds();
+    const visivel = !b || b.contains([lng, lat]) || b.contains([de.lng, de.lat]);
+    const D = typeof document !== "undefined" && document.hidden || !visivel ? 0
+      : duracaoVeiculo(intervalo, pelaVia ? ds : dist, stale, item.el.classList.contains("sppo") ? 28_000 : 9000);
     if (!D) { item.vis = { lat, lng, s: enc?.s }; item.marker.setLngLat([lng, lat]); return; }
     const curva = dist > 800 ? ease.out : ease.viagem;
     const passo = (t: number) => {

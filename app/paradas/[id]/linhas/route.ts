@@ -1,5 +1,6 @@
 import { paradaPorId } from "../../../../src/lib/paradas";
 import { linhasVistas } from "../../../../src/lib/transporte";
+import { linhasQuePassam } from "../../../../src/lib/onibus";
 import { PARAMETROS } from "../../../../src/lib/parametros";
 import { ok, tratar, ErroParametro } from "../../../../src/lib/api";
 
@@ -20,6 +21,8 @@ export function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
       parada,
       metodo: `EXPERIMENTAL: linhas com GPS a até ${raio} m da parada nos últimos ${PARAMETROS.PARADA_LINHAS_JANELA_MIN} min. Não é a lista oficial de linhas da parada.`,
       observado: [...sppo, ...brt],
+      // programado: linhas de ônibus cujo trajeto oficial (GTFS) passa a até 35 m da parada — completa as "vistas" à noite/fora de pico
+      programado: { metodo: "EXPERIMENTAL: trajeto oficial (GTFS shapes) a até 35 m da parada; passar perto não garante parar.", linhas: linhasQuePassam(parada.lat, parada.lng, 35) },
     }, null, 60);
   });
 }

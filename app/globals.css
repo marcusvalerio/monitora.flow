@@ -1037,3 +1037,29 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .bl-barra { display: block; height: 6px; margin: 6px 0 2px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
 .bl-barra i { display: block; height: 100%; border-radius: 3px; background: var(--rain); transform-origin: left; filter: saturate(1.6) brightness(.9); }
 .bl-barra i.forte { background: var(--alert); filter: none; }
+
+/* ---------- ônibus municipais: densidade no mapa ---------- */
+.longe .veh .rot { display: none; }
+
+/* ---------- linhas fixadas, parada mista e aviso de novidade ---------- */
+.linha-parada { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--hairline); }
+.linha-parada:last-child { border-bottom: 0; }
+.linha-parada .list-item { flex: 1; min-width: 0; border: 0; }
+.linha-est > .row { align-items: center; }
+.fixar { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; color: var(--text-3); background: none; border: 0; }
+.fixar svg { width: 18px; height: 18px; }
+.fixar.on { color: var(--text); background: var(--surface-2, rgba(127,127,127,.12)); }
+.fixar.on svg { fill: currentColor; }
+.fixar:disabled { opacity: .35; }
+.tag-vista { color: var(--text); font-weight: 600; }
+.tag-prog { color: var(--text-3); }
+.fixas { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.fixas button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 10px 0 4px; border-radius: 999px; border: 1px solid var(--hairline); background: none; color: var(--text); font: inherit; font-size: 13px; }
+.fixas .line-badge { height: 26px; min-width: 32px; font-size: 12px; }
+.novidade { position: relative; display: flex; gap: 12px; align-items: flex-start; padding: 14px 8px 14px 14px; margin-bottom: 14px; border-radius: 16px; border: 1px solid var(--hairline); }
+.novidade > svg { flex: none; width: 22px; height: 22px; margin-top: 2px; }
+.novidade .main { flex: 1; min-width: 0; }
+.novidade-ok { margin-top: 10px; min-height: 44px; }
+.novidade-x { flex: none; width: 44px; height: 44px; margin: -8px 0 0; }
+.sobe-leve { animation: sobeLeve var(--dur-space) var(--ease-out) both; }
+@media (prefers-reduced-motion: reduce) { .sobe-leve { animation: none; } }
